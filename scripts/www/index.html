@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>林业样地调查记账</title>
+<style>
+  :root{
+    --bg:#f5f7f5; --card:#fff; --line:#dde5dd; --green:#2e6b3f;
+    --green2:#3f8a54; --text:#1f2a1f; --muted:#6b7a6b;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg); color:var(--text); font-size:15px;
+  }
+  header{
+    background:var(--green); color:#fff; padding:14px 16px; font-weight:600; font-size:18px;
+    position:sticky; top:0; z-index:10;
+  }
+  main{padding:12px; max-width:900px; margin:0 auto}
+  .card{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:12px}
+  label{display:block; font-size:13px; color:var(--muted); margin-bottom:4px}
+  input,select,button{font:inherit}
+  input,select{
+    width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px;
+    background:#fff; color:var(--text);
+  }
+  .row{display:grid; grid-template-columns:1.4fr 1fr 1.4fr auto; gap:8px; align-items:end}
+  @media(max-width:700px){
+    .row{grid-template-columns:1fr 1fr}
+    .row .note{grid-column:1/3}
+    .row button{grid-column:1/3}
+  }
+  button{border:0; border-radius:8px; padding:10px 12px; background:var(--green); color:#fff; font-weight:600}
+  button.secondary{background:#e8efe8; color:var(--green)}
+  button.danger{background:#a33}
+  .actions{display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px}
+  .summary{display:grid; grid-template-columns:repeat(3,1fr); gap:8px}
+  .summary .item{background:#f0f6f0; border-radius:8px; padding:8px; text-align:center}
+  .summary .num{font-size:18px; font-weight:700; color:var(--green)}
+  .summary .lab{font-size:12px; color:var(--muted)}
+  table{width:100%; border-collapse:collapse; font-size:13px}
+  th,td{border-bottom:1px solid var(--line); padding:7px 4px; text-align:left; vertical-align:middle}
+  th{color:var(--muted); font-weight:600; font-size:12px}
+  td input{padding:5px; border-radius:6px}
+  .small{font-size:12px; color:var(--muted)}
+  .msg{font-size:13px; color:var(--green); min-height:18px; margin-top:6px}
+  .summary-table{margin-top:8px}
+</style>
+</head>
+<body>
+<header>林业样地调查记账</header>
+<main>
+  <div class="card">
+    <div class="row" style="grid-template-columns:1.4fr 1fr; margin-bottom:8px;">
+      <div>
+        <label>样地号</label>
+        <input id="plotName" placeholder="如：样地-20261207">
+      </div>
+      <div>
+        <label>样地面积（公顷）</label>
+        <input id="plotArea" type="number" inputmode="decimal" step="0.01" min="0.01" value="0.06">
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label>树种</label>
+        <select id="species"></select>
+      </div>
+      <div>
+        <label>胸径 cm</label>
+        <input id="dbh" type="number" inputmode="decimal" step="0.1" min="0" placeholder="如 18.5">
+      </div>
+      <div class="note">
+        <label>备注</label>
+        <input id="note" placeholder="可选">
+      </div>
+      <button id="addBtn">添加树木</button>
+    </div>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div id="summary" class="summary"></div>
+    <div id="speciesSummary"></div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>编号</th>
+          <th>树种</th>
+          <th>胸径</th>
+          <th>材积 m³</th>
+          <th>备注</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+
+  <div class="actions">
+    <button id="exportXls">导出 Excel(.xls)</button>
+    <button id="exportCsv" class="secondary">导出 CSV</button>
+    <button id="clearBtn" class="danger">清空记录</button>
+  </div>
+</main>
+
+<script>
+/* ============ 材积参数：正式使用请替换为伊春森工官方参数 ============ */
+/* 公式：V = a1 * D^a2 * (D + a3)，D 为胸径 cm，V 为 m³ */
+const PARAMS = {
+  "落叶松": [0.000059237242, 1.8655726, 0.98098962],
+  "红松":   [0.000059229001, 1.9367571, 0.93278670],
+  "柞树":   [0.000061125534, 1.8810091, 0.94462565],
+  "硬阔":   [0.000041960698, 1.9094595, 1.04138920],
+  "软阔":   [0.000041960698, 1.9094595, 1.04138920]
+};
+
+/* 东北常见树种 -> 材积计算组 */
+const SPECIES = [
+  ["兴安落叶松","落叶松"],
+  ["长白落叶松","落叶松"],
+  ["落叶松","落叶松"],
+  ["红松","红松"],
+  ["樟子松","硬阔"],
+  ["红皮云杉","硬阔"],
+  ["臭冷杉","硬阔"],
+  ["白桦","软阔"],
+  ["山杨","软阔"],
+  ["黑桦","软阔"],
+  ["杨树","软阔"],
+  ["蒙古栎（柞树）","柞树"],
+  ["辽东栎","柞树"],
+  ["柞树","柞树"],
+  ["水曲柳","硬阔"],
+  ["胡桃楸","硬阔"],
+  ["黄檗","硬阔"],
+  ["春榆","硬阔"],
+  ["色木槭","硬阔"],
+  ["紫椴","硬阔"],
+  ["糠椴","硬阔"],
+  ["枫桦","硬阔"]
+];
+const SPECIES_GROUP = Object.fromEntries(SPECIES.map(([n,g]) => [n,g]));
+
+const LS_KEY = "forestry_survey_html_v1";
+let state = { plotName:"", plotArea:0.06, records:[] };
+
+function todayStr(){
+  const d = new Date();
+  const p = n => String(n).padStart(2,"0");
+  return d.getFullYear() + p(d.getMonth()+1) + p(d.getDate());
+}
+
+function load(){
+  try{
+    const raw = localStorage.getItem(LS_KEY);
+    if(raw){
+      const s = JSON.parse(raw);
+      if(s && Array.isArray(s.records)){
+        state.plotName = s.plotName || "";
+        state.plotArea = Number(s.plotArea) || 0.06;
+        state.records = s.records;
+      }
+    }
+  }catch(e){}
+  if(!state.plotName) state.plotName = "样地-" + todayStr();
+  if(!state.plotArea) state.plotArea = 0.06;
+}
+
+function save(){
+  localStorage.setItem(LS_KEY, JSON.stringify(state));
+}
+
+function calcVolume(species, dbh){
+  const group = SPECIES_GROUP[species] || "硬阔";
+  const p = PARAMS[group] || PARAMS["硬阔"];
+  return p[0] * Math.pow(dbh, p[1]) * (dbh + p[2]);
+}
+
+function fmt(n, d=4){
+  return Number(n || 0).toFixed(d);
+}
+
+function esc(s){
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
+  }[c]));
+}
+
+function initSelect(){
+  const sel = document.getElementById("species");
+  sel.innerHTML = "";
+  const groups = {};
+  SPECIES.forEach(([name,group]) => {
+    if(!groups[group]) groups[group] = [];
+    groups[group].push(name);
+  });
+  Object.keys(groups).forEach(group => {
+    const og = document.createElement("optgroup");
+    og.label = group;
+    groups[group].forEach(name => {
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name;
+      og.appendChild(o);
+    });
+    sel.appendChild(og);
+  });
+}
+
+function msg(t){
+  const el = document.getElementById("msg");
+  el.textContent = t;
+  setTimeout(() => {
+    if(el.textContent === t) el.textContent = "";
+  }, 2500);
+}
+
+function addRecord(){
+  const species = document.getElementById("species").value;
+  const dbh = parseFloat(document.getElementById("dbh").value);
+  const note = document.getElementById("note").value.trim();
+
+  if(!species){ msg("请选择树种"); return; }
+  if(!(dbh > 0)){ msg("请输入有效胸径"); return; }
+
+  const nextNo = state.records.reduce((m,r) => Math.max(m, Number(r.treeNo)||0), 0) + 1;
+  const rec = {
+    treeNo: nextNo,
+    species,
+    dbh,
+    note,
+    volume: calcVolume(species, dbh)
+  };
+  state.records.push(rec);
+  save();
+
+  document.getElementById("dbh").value = "";
+  document.getElementById("note").value = "";
+  render();
+  msg(`已添加 ${nextNo} 号 ${species}`);
+  document.getElementById("dbh").focus();
+}
+
+function updateDbh(no, val){
+  const dbh = parseFloat(val);
+  if(!(dbh > 0)){ render(); msg("胸径无效"); return; }
+  const rec = state.records.find(r => Number(r.treeNo) === Number(no));
+  if(rec){
+    rec.dbh = dbh;
+    rec.volume = calcVolume(rec.species, dbh);
+    save();
+    render();
+    msg(`${no}号胸径已更新`);
+  }
+}
+
+function deleteRecord(no){
+  if(!confirm(`删除 ${no} 号记录？`)) return;
+  state.records = state.records.filter(r => Number(r.treeNo) !== Number(no));
+  save();
+  render();
+  msg(`已删除 ${no} 号`);
+}
+
+function clearRecords(){
+  if(!state.records.length) return;
+  if(!confirm("确定清空所有树木记录？样地信息保留。")) return;
+  state.records = [];
+  save();
+  render();
+  msg("已清空记录");
+}
+
+function render(){
+  document.getElementById("plotName").value = state.plotName;
+  document.getElementById("plotArea").value = state.plotArea;
+
+  const records = [...state.records].sort((a,b) => b.treeNo - a.treeNo);
+  const tbody = document.getElementById("tbody");
+  tbody.innerHTML = records.map(r => `
+    <tr>
+      <td>${r.treeNo}</td>
+      <td>${esc(r.species)}</td>
+      <td>
+        <input type="number" inputmode="decimal" step="0.1" min="0"
+               value="${r.dbh}" style="width:80px"
+               onchange="updateDbh(${r.treeNo},this.value)">
+      </td>
+      <td>${fmt(r.volume)}</td>
+      <td>${esc(r.note)}</td>
+      <td>
+        <button class="secondary" style="padding:5px 8px;font-size:12px"
+                onclick="deleteRecord(${r.treeNo})">删除</button>
+      </td>
+    </tr>
+  `).join("") || `<tr><td colspan="6" class="small">暂无记录，请在上方选择树种并输入胸径后添加。</td></tr>`;
+
+  const totalCount = state.records.length;
+  const totalVol = state.records.reduce((s,r) => s + (Number(r.volume)||0), 0);
+  const area = parseFloat(state.plotArea) || 0;
+  const perHa = area > 0 ? totalVol / area : 0;
+
+  document.getElementById("summary").innerHTML = `
+    <div class="item"><div class="num">${totalCount}</div><div class="lab">总株数</div></div>
+    <div class="item"><div class="num">${fmt(totalVol,4)}</div><div class="lab">总蓄积 m³</div></div>
+    <div class="item"><div class="num">${fmt(perHa,2)}</div><div class="lab">每公顷蓄积 m³/ha</div></div>
+  `;
+
+  const by = {};
+  state.records.forEach(r => {
+    if(!by[r.species]) by[r.species] = { count:0, vol:0 };
+    by[r.species].count++;
+    by[r.species].vol += Number(r.volume)||0;
+  });
+
+  const rows = Object.keys(by)
+    .sort((a,b) => by[b].vol - by[a].vol)
+    .map(s => `<tr><td>${esc(s)}</td><td>${by[s].count}</td><td>${fmt(by[s].vol,4)}</td></tr>`)
+    .join("");
+
+  document.getElementById("speciesSummary").innerHTML = rows
+    ? `<table class="summary-table"><thead><tr><th>树种</th><th>株数</th><th>总蓄积 m³</th></tr></thead><tbody>${rows}</tbody></table>`
+    : `<div class="small">暂无汇总</div>`;
+}
+
+function csvCell(s){
+  s = String(s ?? "");
+  if(/[",\n]/.test(s)) return '"' + s.replace(/"/g,'""') + '"';
+  return s;
+}
+
+function safeName(s){
+  return String(s || "样地").replace(/[\\/:*?"<>|]/g, "_");
+}
+
+function download(blob, filename){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 1000);
+}
+
+function exportXls(){
+  const recs = [...state.records].sort((a,b) => a.treeNo - b.treeNo);
+  const by = {};
+  recs.forEach(r => {
+    if(!by[r.species]) by[r.species] = { count:0, vol:0 };
+    by[r.species].count++;
+    by[r.species].vol += Number(r.volume)||0;
+  });
+
+  const recRows = recs.map(r => `
+    <tr>
+      <td>${r.treeNo}</td>
+      <td>${esc(r.species)}</td>
+      <td>${r.dbh}</td>
+      <td>${fmt(r.volume,6)}</td>
+      <td>${esc(r.note)}</td>
+    </tr>
+  `).join("");
+
+  const sumRows = Object.keys(by).map(s => `
+    <tr><td>${esc(s)}</td><td>${by[s].count}</td><td>${fmt(by[s].vol,6)}</td></tr>
+  `).join("");
+
+  const totalVol = recs.reduce((s,r) => s + (Number(r.volume)||0), 0);
+
+  const html = `
+    <html><head><meta charset="UTF-8"></head><body>
+      <h3>样地：${esc(state.plotName)}　面积：${state.plotArea} 公顷</h3>
+      <table border="1">
+        <thead><tr><th>树木编号</th><th>树种</th><th>胸径(cm)</th><th>单株材积(m³)</th><th>备注</th></tr></thead>
+        <tbody>${recRows || '<tr><td colspan="5">无记录</td></tr>'}</tbody>
+      </table>
+      <br>
+      <table border="1">
+        <thead><tr><th>树种</th><th>株数</th><th>总蓄积(m³)</th></tr></thead>
+        <tbody>${sumRows || '<tr><td colspan="3">无</td></tr>'}</tbody>
+        <tfoot><tr><th>合计</th><th>${recs.length}</th><th>${fmt(totalVol,6)}</th></tr></tfoot>
+      </table>
+    </body></html>
+  `;
+
+  download(
+    new Blob(["\ufeff" + html], {type:"application/vnd.ms-excel;charset=utf-8"}),
+    `样地_${safeName(state.plotName)}_每木调查.xls`
+  );
+}
+
+function exportCsv(){
+  const recs = [...state.records].sort((a,b) => a.treeNo - b.treeNo);
+  const lines = [];
+  lines.push(["树木编号","树种","胸径(cm)","单株材积(m3)","备注"].join(","));
+  recs.forEach(r => {
+    lines.push([
+      r.treeNo,
+      csvCell(r.species),
+      r.dbh,
+      fmt(r.volume,6),
+      csvCell(r.note)
+    ].join(","));
+  });
+
+  const by = {};
+  recs.forEach(r => {
+    if(!by[r.species]) by[r.species] = { count:0, vol:0 };
+    by[r.species].count++;
+    by[r.species].vol += Number(r.volume)||0;
+  });
+
+  lines.push("");
+  lines.push(["树种","株数","总蓄积(m3)"].join(","));
+  Object.keys(by).forEach(s => {
+    lines.push([csvCell(s), by[s].count, fmt(by[s].vol,6)].join(","));
+  });
+
+  const totalVol = recs.reduce((s,r) => s + (Number(r.volume)||0), 0);
+  lines.push(["合计", recs.length, fmt(totalVol,6)].join(","));
+
+  download(
+    new Blob(["\ufeff" + lines.join("\r\n")], {type:"text/csv;charset=utf-8"}),
+    `样地_${safeName(state.plotName)}_每木调查.csv`
+  );
+}
+
+/* ============ 初始化 ============ */
+load();
+initSelect();
+render();
+
+document.getElementById("plotName").addEventListener("input", e => {
+  state.plotName = e.target.value;
+  save();
+});
+
+document.getElementById("plotArea").addEventListener("change", e => {
+  state.plotArea = parseFloat(e.target.value) || 0;
+  save();
+  render();
+});
+
+document.getElementById("species").addEventListener("change", () => {
+  document.getElementById("dbh").focus();
+});
+
+document.getElementById("dbh").addEventListener("keydown", e => {
+  if(e.key === "Enter") addRecord();
+});
+
+document.getElementById("addBtn").addEventListener("click", addRecord);
+document.getElementById("exportXls").addEventListener("click", exportXls);
+document.getElementById("exportCsv").addEventListener("click", exportCsv);
+document.getElementById("clearBtn").addEventListener("click", clearRecords);
+</script>
+</body>
+</html>
